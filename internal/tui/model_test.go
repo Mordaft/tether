@@ -87,10 +87,13 @@ func TestTUIModel_ModalNavigationLeaderAndConsentOverlay(t *testing.T) {
 	updated, _ := mdl.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	mdl = updated.(*Model)
 
-	// 1. Verify statusline shows [ NORMAL ] and [Space] Leader
+	// 1. Verify statusline shows [ NORMAL ] and [Space] Leader, and initial viewport reports detected CLI options
 	view := mdl.View()
 	if !strings.Contains(view, "[ NORMAL ]") || !strings.Contains(view, "[Space] Leader") {
 		t.Fatalf("expected lualine statusbar with [ NORMAL ] and [Space] Leader, got:\n%s", view)
+	}
+	if !strings.Contains(view, "Entorno Host") || !strings.Contains(view, "CLIs disponibles") || !strings.Contains(view, sysInfo.ShellNames()[0]) {
+		t.Fatalf("expected startup viewport to display analyzed host environment and available CLIs, got:\n%s", view)
 	}
 
 	// 2. Test Space Leader + 300ms Which-Key popup

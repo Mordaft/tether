@@ -27,6 +27,7 @@ body:json {
       "name": "session_exec",
       "arguments": {
         "session_id": "{{session_id}}",
+        "shell": "{{shell}}",
         "command": "go test ./internal/guard",
         "timeout_ms": 30000
       }

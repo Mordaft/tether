@@ -44,9 +44,11 @@ var (
 	ErrSessionBusy     = errors.New("terminal session is already executing a command")
 )
 
-// ExecResult contains the sanitized output, exit code, and final session state after execution.
+// ExecResult contains the sanitized output, exit code, CLI metadata, and final session state after execution.
 type ExecResult struct {
 	SessionID       SessionID    `json:"session_id"`
+	Shell           string       `json:"shell"`
+	ShellVersion    string       `json:"shell_version,omitempty"`
 	Output          string       `json:"output"`
 	ExitCode        int          `json:"exit_code"`
 	State           SessionState `json:"state"`
@@ -244,6 +246,7 @@ func (m *Manager) OpenSessionWithID(agentID AgentID, agentName, workspaceRoot, r
 			AgentName:     displayAgent,
 			Name:          tabName,
 			Shell:         shellInfo.Name,
+			ShellVersion:  shellInfo.Version,
 			WorkspaceRoot: wsAbs,
 			RelCWD:        ".",
 			State:         StateIdle,
@@ -476,6 +479,7 @@ func (m *Manager) Exec(
 		return ExecResult{}, ErrSessionClosed
 	}
 	shellName := ts.info.Shell
+	shellVersion := ts.info.ShellVersion
 	ts.info.State = StateRunning
 	ts.info.ActiveCommand = command
 	ts.info.LastOutputAt = now
@@ -538,6 +542,8 @@ func (m *Manager) Exec(
 
 			return ExecResult{
 				SessionID:       sessionID,
+				Shell:           shellName,
+				ShellVersion:    shellVersion,
 				Output:          cleanOut,
 				ExitCode:        exitCode,
 				State:           StateIdle,
@@ -573,6 +579,8 @@ func (m *Manager) Exec(
 				rawSoFar := ts.ring.ReadSince(startOffset)
 				return ExecResult{
 					SessionID:       sessionID,
+					Shell:           shellName,
+					ShellVersion:    shellVersion,
 					Output:          cleanExecOutput(rawSoFar, command, markerPrefix),
 					ExitCode:        -1,
 					State:           StateWaitingForInput,
@@ -588,11 +596,13 @@ func (m *Manager) Exec(
 				code = *snap.ExitCode
 			}
 			return ExecResult{
-				SessionID: sessionID,
-				Output:    cleanExecOutput(rawSoFar, command, markerPrefix),
-				ExitCode:  code,
-				State:     StateClosed,
-				RelCWD:    snap.RelCWD,
+				SessionID:    sessionID,
+				Shell:        shellName,
+				ShellVersion: shellVersion,
+				Output:       cleanExecOutput(rawSoFar, command, markerPrefix),
+				ExitCode:     code,
+				State:        StateClosed,
+				RelCWD:       snap.RelCWD,
 			}, nil
 		case <-execCtx.Done():
 			// Send Ctrl+C to interrupt timed-out command
@@ -617,12 +627,14 @@ func (m *Manager) Exec(
 			}
 
 			return ExecResult{
-				SessionID: sessionID,
-				Output:    cleanExecOutput(rawSoFar, command, markerPrefix),
-				ExitCode:  -1,
-				State:     StateIdle,
-				RelCWD:    relCWD,
-				TimedOut:  true,
+				SessionID:    sessionID,
+				Shell:        shellName,
+				ShellVersion: shellVersion,
+				Output:       cleanExecOutput(rawSoFar, command, markerPrefix),
+				ExitCode:     -1,
+				State:        StateIdle,
+				RelCWD:       relCWD,
+				TimedOut:     true,
 			}, execCtx.Err()
 		}
 	}
@@ -878,7 +890,7 @@ func formatCommandWithSentinel(shellName, command, markerID string) string {
 	switch {
 	case strings.Contains(shLower, "pwsh") || strings.Contains(shLower, "powershell"):
 		return fmt.Sprintf(
-			"%s\r\n$__tether_ec = if ($LASTEXITCODE -ne $null) { [int]$LASTEXITCODE } elseif ($?) { 0 } else { 1 }; Write-Output \"__TETHER_DONE_%s__:${__tether_ec}__\"\r\n",
+			"$global:LASTEXITCODE = $null\r\n%s\r\n$__tether_ec = if ($LASTEXITCODE -ne $null) { [int]$LASTEXITCODE } elseif ($?) { 0 } else { 1 }; Write-Output \"__TETHER_DONE_%s__:${__tether_ec}__\"\r\n",
 			command,
 			markerID,
 		)
@@ -925,7 +937,7 @@ func cleanExecOutput(rawOutput, command, markerPrefix string) string {
 			continue
 		}
 		// Skip echoed sentinel command fragments or prompts containing __TETHER_DONE_
-		if strings.Contains(trimmed, "__TETHER_DONE_") || strings.Contains(trimmed, "$__tether_ec") || strings.Contains(trimmed, markerPrefix) {
+		if strings.Contains(trimmed, "__TETHER_DONE_") || strings.Contains(trimmed, "$__tether_ec") || strings.Contains(trimmed, "$global:LASTEXITCODE") || strings.Contains(trimmed, markerPrefix) {
 			continue
 		}
 		// Skip initial echoed command line if the shell echoed it verbatim

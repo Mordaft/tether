@@ -44,7 +44,8 @@ type Server struct {
 	mux              *http.ServeMux
 }
 
-// NewServer constructs and wires the MCP server with auth, guard, and pty managers.
+// NewServer constructs and wires the MCP server with auth, guard, and pty managers,
+// publishing the analyzed host execution environment and available CLI options in its interface.
 func NewServer(
 	authMgr *auth.Manager,
 	cmdGuard *guard.Guard,
@@ -53,10 +54,12 @@ func NewServer(
 	baseURL string,
 ) *Server {
 	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sysInfo := ptyMgr.SystemInfo()
 
 	mcpSrv := mcpserver.NewMCPServer(
 		"tether",
 		"1.0.0",
+		mcpserver.WithInstructions(sysInfo.MCPInstructions()),
 		mcpserver.WithResourceCapabilities(false, false),
 		mcpserver.WithToolCapabilities(false),
 	)
@@ -149,10 +152,14 @@ func (s *Server) Close() {
 }
 
 func (s *Server) registerResources() {
+	sysInfo := s.ptyMgr.SystemInfo()
 	sysRes := mcp.NewResource(
 		ResourceSystemURI,
 		"Host System & Agent Workspace Context",
-		mcp.WithResourceDescription("OS, CPU architecture, detected shells, and the authenticated agent's assigned workspace_root"),
+		mcp.WithResourceDescription(fmt.Sprintf(
+			"Host OS (%s %s), CPU architecture (%s), detected CLI shells with exact versions [%s], and the authenticated agent's assigned workspace_root",
+			sysInfo.OS, sysInfo.OSVersion, sysInfo.Arch, sysInfo.FormatShellOptionsCompact(),
+		)),
 		mcp.WithMIMEType("application/json"),
 	)
 	s.mcpServer.AddResource(sysRes, s.handleResourceSystem)
@@ -160,7 +167,7 @@ func (s *Server) registerResources() {
 	sessRes := mcp.NewResource(
 		ResourceSessionsURI,
 		"Active Agent PTY Sessions",
-		mcp.WithResourceDescription("List of active PTY terminal sessions belonging to the authenticated agent, relative CWD, and state"),
+		mcp.WithResourceDescription("List of active PTY terminal sessions belonging to the authenticated agent, active CLI shell + version, relative CWD, and state"),
 		mcp.WithMIMEType("application/json"),
 	)
 	s.mcpServer.AddResource(sessRes, s.handleResourceSessions)
@@ -174,21 +181,25 @@ func (s *Server) handleResourceSystem(ctx context.Context, req mcp.ReadResourceR
 
 	sysInfo := s.ptyMgr.SystemInfo()
 	payload := struct {
-		OS            string          `json:"os"`
-		Arch          string          `json:"arch"`
-		DefaultShell  string          `json:"default_shell"`
-		Shells        []env.ShellInfo `json:"shells"`
-		AgentID       bus.AgentID     `json:"agent_id"`
-		AgentName     string          `json:"agent_name"`
-		WorkspaceRoot string          `json:"workspace_root"`
+		OS              string          `json:"os"`
+		OSVersion       string          `json:"os_version,omitempty"`
+		Arch            string          `json:"arch"`
+		DefaultShell    string          `json:"default_shell"`
+		AvailableShells []string        `json:"available_shells"`
+		Shells          []env.ShellInfo `json:"shells"`
+		AgentID         bus.AgentID     `json:"agent_id"`
+		AgentName       string          `json:"agent_name"`
+		WorkspaceRoot   string          `json:"workspace_root"`
 	}{
-		OS:            sysInfo.OS,
-		Arch:          sysInfo.Arch,
-		DefaultShell:  sysInfo.DefaultShell,
-		Shells:        sysInfo.Shells,
-		AgentID:       agentSess.AgentID,
-		AgentName:     agentSess.AgentName,
-		WorkspaceRoot: agentSess.WorkspaceRoot,
+		OS:              sysInfo.OS,
+		OSVersion:       sysInfo.OSVersion,
+		Arch:            sysInfo.Arch,
+		DefaultShell:    sysInfo.DefaultShell,
+		AvailableShells: sysInfo.ShellNames(),
+		Shells:          sysInfo.Shells,
+		AgentID:         agentSess.AgentID,
+		AgentName:       agentSess.AgentName,
+		WorkspaceRoot:   agentSess.WorkspaceRoot,
 	}
 
 	data, err := json.MarshalIndent(payload, "", "  ")
@@ -218,13 +229,15 @@ func (s *Server) handleResourceSessions(ctx context.Context, req mcp.ReadResourc
 	}
 
 	payload := struct {
-		AgentID       bus.AgentID           `json:"agent_id"`
-		WorkspaceRoot string                `json:"workspace_root"`
-		Sessions      []bus.TerminalSession `json:"sessions"`
+		AgentID         bus.AgentID           `json:"agent_id"`
+		WorkspaceRoot   string                `json:"workspace_root"`
+		AvailableShells []string              `json:"available_shells"`
+		Sessions        []bus.TerminalSession `json:"sessions"`
 	}{
-		AgentID:       agentSess.AgentID,
-		WorkspaceRoot: agentSess.WorkspaceRoot,
-		Sessions:      sessions,
+		AgentID:         agentSess.AgentID,
+		WorkspaceRoot:   agentSess.WorkspaceRoot,
+		AvailableShells: s.ptyMgr.SystemInfo().ShellNames(),
+		Sessions:        sessions,
 	}
 
 	data, err := json.MarshalIndent(payload, "", "  ")
@@ -241,22 +254,64 @@ func (s *Server) handleResourceSessions(ctx context.Context, req mcp.ReadResourc
 	}, nil
 }
 
+func (s *Server) buildShellPropertyOptions(purpose string) []mcp.PropertyOption {
+	sysInfo := s.ptyMgr.SystemInfo()
+	shellNames := sysInfo.ShellNames()
+
+	var syntaxNotes []string
+	for _, sh := range sysInfo.Shells {
+		if sh.SyntaxHint != "" {
+			syntaxNotes = append(syntaxNotes, fmt.Sprintf("%s (%s: %s)", sh.Name, sh.Version, sh.SyntaxHint))
+		} else {
+			syntaxNotes = append(syntaxNotes, fmt.Sprintf("%s (%s)", sh.Name, sh.Version))
+		}
+	}
+
+	desc := fmt.Sprintf(
+		"%s Must be one of the detected host CLI options [%s]. Details: %s",
+		purpose,
+		strings.Join(shellNames, ", "),
+		strings.Join(syntaxNotes, " | "),
+	)
+
+	opts := []mcp.PropertyOption{
+		mcp.Required(),
+		mcp.Description(desc),
+	}
+	if len(shellNames) > 0 {
+		opts = append(opts, mcp.Enum(shellNames...))
+	}
+	return opts
+}
+
+func (s *Server) hostSummaryBanner() string {
+	sysInfo := s.ptyMgr.SystemInfo()
+	osLabel := sysInfo.OS
+	if sysInfo.OSVersion != "" {
+		osLabel = fmt.Sprintf("%s (%s)", sysInfo.OS, sysInfo.OSVersion)
+	}
+	return fmt.Sprintf("Host environment: %s [%s]. Available CLI options: %s.", osLabel, sysInfo.Arch, sysInfo.FormatShellOptionsCompact())
+}
+
 func (s *Server) registerTools() {
-	// 1. session_open(shell?, name?)
+	banner := s.hostSummaryBanner()
+
+	// 1. session_open(shell, name?)
 	openTool := mcp.NewTool(
 		ToolSessionOpen,
-		mcp.WithDescription("Open a new isolated PTY terminal tab in the agent's authorized workspace_root and return its session_id."),
-		mcp.WithString("shell", mcp.Description("Optional shell interpreter name (e.g. bash, zsh, sh, pwsh, powershell.exe, cmd.exe)")),
+		mcp.WithDescription("Open a new isolated PTY terminal tab in the agent's authorized workspace_root using a mandatory available CLI option and return its session_id. "+banner),
+		mcp.WithString("shell", s.buildShellPropertyOptions("Mandatory CLI/shell interpreter for the new PTY session.")...),
 		mcp.WithString("name", mcp.Description("Optional descriptive label for the terminal tab")),
 	)
 	s.mcpServer.AddTool(openTool, s.handleToolSessionOpen)
 
-	// 2. session_exec(session_id, command, timeout_ms?)
+	// 2. session_exec(session_id, shell, command, timeout_ms?)
 	execTool := mcp.NewTool(
 		ToolSessionExec,
-		mcp.WithDescription("Validate command via Command Guard AST, request human consent if required, execute in the PTY session, and return clean ANSI-stripped output + exit code."),
+		mcp.WithDescription("Validate command via Command Guard AST, request human consent if required, execute in the PTY session using the mandatory selected CLI option, and return clean ANSI-stripped output + exit code. "+banner),
 		mcp.WithString("session_id", mcp.Required(), mcp.Description("Target PTY session_id")),
-		mcp.WithString("command", mcp.Required(), mcp.Description("Relative-path shell command to execute within workspace_root")),
+		mcp.WithString("shell", s.buildShellPropertyOptions("Mandatory CLI/shell interpreter that matches the command syntax and target session.")...),
+		mcp.WithString("command", mcp.Required(), mcp.Description("Relative-path command written specifically for the selected 'shell' CLI and version within workspace_root")),
 		mcp.WithNumber("timeout_ms", mcp.Description("Optional execution timeout in milliseconds (default 30000)")),
 	)
 	s.mcpServer.AddTool(execTool, s.handleToolSessionExec)
@@ -264,7 +319,7 @@ func (s *Server) registerTools() {
 	// 3. session_input(session_id, text, press_enter?)
 	inputTool := mcp.NewTool(
 		ToolSessionInput,
-		mcp.WithDescription("Send interactive text input or control signals (e.g. 'Ctrl+C') to an active PTY session."),
+		mcp.WithDescription("Send interactive text input or control signals (e.g. 'Ctrl+C') to an active PTY session. "+banner),
 		mcp.WithString("session_id", mcp.Required(), mcp.Description("Target PTY session_id")),
 		mcp.WithString("text", mcp.Required(), mcp.Description("Text or signal ('Ctrl+C', 'Ctrl+D') to send")),
 		mcp.WithBoolean("press_enter", mcp.Description("Whether to append Enter/newline after text (default true)")),
@@ -289,7 +344,7 @@ func (s *Server) registerTools() {
 	s.mcpServer.AddTool(closeTool, s.handleToolSessionClose)
 }
 
-func (s *Server) resolveOrOpenSession(agentSess *auth.AgentSession, requestedID bus.SessionID, autoOpen bool) (bus.TerminalSession, error) {
+func (s *Server) resolveExistingSession(agentSess *auth.AgentSession, requestedID bus.SessionID) (bus.TerminalSession, error) {
 	s.ptyMgr.BindAgentWorkspace(agentSess.AgentID, agentSess.WorkspaceRoot)
 
 	if requestedID != "" {
@@ -298,7 +353,6 @@ func (s *Server) resolveOrOpenSession(agentSess *auth.AgentSession, requestedID 
 		}
 	}
 
-	// Fallback 1: check if there is an active non-closed session in this agent's authorized workspace
 	var latestActive *bus.TerminalSession
 	for _, candidate := range s.ptyMgr.ListSessions(agentSess.AgentID) {
 		if candidate.State == bus.StateClosed {
@@ -313,14 +367,63 @@ func (s *Server) resolveOrOpenSession(agentSess *auth.AgentSession, requestedID 
 		return *latestActive, nil
 	}
 
-	// Fallback 2: if autoOpen is enabled (e.g. session_exec called after session_close or without session_open),
-	// transparently open a session in the agent's authorized workspace_root.
+	return bus.TerminalSession{}, pty.ErrSessionNotFound
+}
+
+func (s *Server) resolveOrOpenSessionForShell(
+	agentSess *auth.AgentSession,
+	requestedID bus.SessionID,
+	resolvedShell env.ShellInfo,
+	autoOpen bool,
+) (bus.TerminalSession, error) {
+	s.ptyMgr.BindAgentWorkspace(agentSess.AgentID, agentSess.WorkspaceRoot)
+
+	if requestedID != "" {
+		if termSess, err := s.ptyMgr.GetSession(agentSess.AgentID, requestedID); err == nil && termSess.State != bus.StateClosed {
+			if !strings.EqualFold(termSess.Shell, resolvedShell.Name) {
+				return bus.TerminalSession{}, fmt.Errorf(
+					"shell mismatch: session %q runs %q (%s), but shell %q (%s) was specified; pass shell=%q for session %q or open a new session with shell=%q",
+					termSess.ID,
+					termSess.Shell,
+					termSess.ShellVersion,
+					resolvedShell.Name,
+					resolvedShell.Version,
+					termSess.Shell,
+					termSess.ID,
+					resolvedShell.Name,
+				)
+			}
+			return termSess, nil
+		}
+	}
+
+	// Fallback 1: check if there is an active non-closed session in this agent's authorized workspace
+	// running the exact requested shell CLI.
+	var latestMatching *bus.TerminalSession
+	for _, candidate := range s.ptyMgr.ListSessions(agentSess.AgentID) {
+		if candidate.State == bus.StateClosed {
+			continue
+		}
+		if !strings.EqualFold(candidate.Shell, resolvedShell.Name) {
+			continue
+		}
+		c := candidate
+		if latestMatching == nil || c.LastOutputAt.After(latestMatching.LastOutputAt) {
+			latestMatching = &c
+		}
+	}
+	if latestMatching != nil {
+		return *latestMatching, nil
+	}
+
+	// Fallback 2: transparently open a session in the agent's authorized workspace_root
+	// using the explicitly validated shell option.
 	if autoOpen {
 		return s.ptyMgr.OpenSessionWithID(
 			agentSess.AgentID,
 			agentSess.AgentName,
 			agentSess.WorkspaceRoot,
-			"",
+			resolvedShell.Name,
 			"",
 			requestedID,
 		)
@@ -341,13 +444,20 @@ func (s *Server) handleToolSessionOpen(ctx context.Context, req mcp.CallToolRequ
 		Shell string `json:"shell"`
 		Name  string `json:"name"`
 	}
-	_ = req.BindArguments(&args)
+	if err := req.BindArguments(&args); err != nil {
+		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+	}
+
+	resolvedShell, err := s.ptyMgr.SystemInfo().ResolveStrictShell(args.Shell)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 
 	sess, err := s.ptyMgr.OpenSession(
 		agentSess.AgentID,
 		agentSess.AgentName,
 		agentSess.WorkspaceRoot,
-		args.Shell,
+		resolvedShell.Name,
 		args.Name,
 	)
 	if err != nil {
@@ -365,6 +475,7 @@ func (s *Server) handleToolSessionExec(ctx context.Context, req mcp.CallToolRequ
 
 	var args struct {
 		SessionID string `json:"session_id"`
+		Shell     string `json:"shell"`
 		Command   string `json:"command"`
 		TimeoutMs int    `json:"timeout_ms"`
 	}
@@ -372,30 +483,39 @@ func (s *Server) handleToolSessionExec(ctx context.Context, req mcp.CallToolRequ
 		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
 	}
 
-	requestedID := bus.SessionID(strings.TrimSpace(args.SessionID))
-	termSess, err := s.resolveOrOpenSession(agentSess, requestedID, true)
+	resolvedShell, err := s.ptyMgr.SystemInfo().ResolveStrictShell(args.Shell)
 	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("403/404 session error: %v", err)), nil
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	requestedID := bus.SessionID(strings.TrimSpace(args.SessionID))
+	termSess, err := s.resolveOrOpenSessionForShell(agentSess, requestedID, resolvedShell, true)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	sessID := termSess.ID
 
-	// Pass command through Command Guard AST & human consent queue
-	verdict, err := s.cmdGuard.Authorize(ctx, agentSess, sessID, termSess.RelCWD, args.Command)
+	// Pass command through Command Guard AST (with CLI-specific syntax rules) & human consent queue
+	verdict, err := s.cmdGuard.AuthorizeForShell(ctx, agentSess, sessID, termSess.Shell, termSess.RelCWD, args.Command)
 	if err != nil {
 		return jsonToolResult(map[string]any{
-			"error":       err.Error(),
-			"http_status": verdict.HTTPStatus,
-			"violation":   verdict.Violation,
-			"reason":      verdict.Reason,
+			"error":         err.Error(),
+			"http_status":   verdict.HTTPStatus,
+			"violation":     verdict.Violation,
+			"reason":        verdict.Reason,
+			"shell":         termSess.Shell,
+			"shell_version": termSess.ShellVersion,
 		}, true)
 	}
 
 	if !verdict.Allowed() {
 		return jsonToolResult(map[string]any{
-			"error":       "403 Forbidden: command rejected by Command Guard",
-			"http_status": verdict.HTTPStatus,
-			"violation":   verdict.Violation,
-			"reason":      verdict.Reason,
+			"error":         "403 Forbidden: command rejected by Command Guard",
+			"http_status":   verdict.HTTPStatus,
+			"violation":     verdict.Violation,
+			"reason":        verdict.Reason,
+			"shell":         termSess.Shell,
+			"shell_version": termSess.ShellVersion,
 		}, true)
 	}
 
@@ -430,7 +550,7 @@ func (s *Server) handleToolSessionInput(ctx context.Context, req mcp.CallToolReq
 
 	requestedID := bus.SessionID(strings.TrimSpace(req.GetString("session_id", "")))
 	text := req.GetString("text", "")
-	termSess, err := s.resolveOrOpenSession(agentSess, requestedID, false)
+	termSess, err := s.resolveExistingSession(agentSess, requestedID)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("session_input failed: %v", err)), nil
 	}
@@ -441,10 +561,12 @@ func (s *Server) handleToolSessionInput(ctx context.Context, req mcp.CallToolReq
 	}
 
 	return jsonToolResult(map[string]any{
-		"session_id": snap.ID,
-		"output":     out,
-		"state":      snap.State,
-		"rel_cwd":    snap.RelCWD,
+		"session_id":    snap.ID,
+		"shell":         snap.Shell,
+		"shell_version": snap.ShellVersion,
+		"output":        out,
+		"state":         snap.State,
+		"rel_cwd":       snap.RelCWD,
 	}, false)
 }
 
@@ -465,7 +587,7 @@ func (s *Server) handleToolSessionScreen(ctx context.Context, req mcp.CallToolRe
 		args.Lines = 50
 	}
 
-	termSess, err := s.resolveOrOpenSession(agentSess, requestedID, false)
+	termSess, err := s.resolveExistingSession(agentSess, requestedID)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("session_screen failed: %v", err)), nil
 	}
@@ -476,11 +598,13 @@ func (s *Server) handleToolSessionScreen(ctx context.Context, req mcp.CallToolRe
 	}
 
 	return jsonToolResult(map[string]any{
-		"session_id": snap.ID,
-		"state":      snap.State,
-		"rel_cwd":    snap.RelCWD,
-		"lines":      lines,
-		"screen":     strings.Join(lines, "\n"),
+		"session_id":    snap.ID,
+		"shell":         snap.Shell,
+		"shell_version": snap.ShellVersion,
+		"state":         snap.State,
+		"rel_cwd":       snap.RelCWD,
+		"lines":         lines,
+		"screen":        strings.Join(lines, "\n"),
 	}, false)
 }
 

@@ -37,7 +37,7 @@ func main() {
 	sysInfo := env.Detect()
 	eventBus := bus.NewEventBus()
 
-	authMgr, err := auth.NewManager(eventBus, *ttl)
+	authMgr, err := auth.NewManager(eventBus, *ttl, auth.WithSystemInfo(sysInfo))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tether: failed to initialize auth manager: %v\n", err)
 		os.Exit(1)
@@ -64,7 +64,7 @@ func main() {
 	}()
 
 	if *headless {
-		runHeadless(listenAddr, eventBus, httpSrv, serverErrCh)
+		runHeadless(listenAddr, sysInfo, eventBus, httpSrv, serverErrCh)
 		return
 	}
 
@@ -88,7 +88,7 @@ func main() {
 	_ = httpSrv.Shutdown(shutdownCtx)
 }
 
-func runHeadless(listenAddr string, eventBus *bus.EventBus, httpSrv *http.Server, serverErrCh <-chan error) {
+func runHeadless(listenAddr string, sysInfo env.SystemInfo, eventBus *bus.EventBus, httpSrv *http.Server, serverErrCh <-chan error) {
 	eventsCh, unsub := eventBus.Subscribe(64)
 	defer unsub()
 
@@ -101,6 +101,9 @@ func runHeadless(listenAddr string, eventBus *bus.EventBus, httpSrv *http.Server
 	}()
 
 	fmt.Fprintf(os.Stdout, "tether running in headless mode on http://%s\n", listenAddr)
+	for _, line := range sysInfo.SummaryLines() {
+		fmt.Fprintln(os.Stdout, line)
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

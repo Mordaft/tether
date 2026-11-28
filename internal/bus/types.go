@@ -93,6 +93,7 @@ type TerminalSession struct {
 	AgentName     string       `json:"agent_name,omitempty"`
 	Name          string       `json:"name"`
 	Shell         string       `json:"shell"`
+	ShellVersion  string       `json:"shell_version,omitempty"`
 	WorkspaceRoot string       `json:"workspace_root"`
 	RelCWD        string       `json:"rel_cwd"`
 	State         SessionState `json:"state"`

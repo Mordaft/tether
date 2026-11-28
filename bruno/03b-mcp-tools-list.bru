@@ -28,10 +28,16 @@ body:json {
 }
 
 tests {
-  test("Discovers all 5 published MCP tools and their JSON Schemas", function() {
+  test("Discovers all 5 published MCP tools and mandatory shell enum", function() {
     expect(res.getStatus()).to.equal(200);
     const tools = res.getBody().result.tools;
     expect(tools).to.be.an("array");
     expect(tools.length).to.equal(5);
+    const openTool = tools.find(t => t.name === "session_open");
+    const execTool = tools.find(t => t.name === "session_exec");
+    expect(openTool.inputSchema.required).to.include("shell");
+    expect(openTool.inputSchema.properties.shell.enum).to.be.an("array");
+    expect(execTool.inputSchema.required).to.include("shell");
+    expect(execTool.inputSchema.properties.shell.enum).to.be.an("array");
   });
 }

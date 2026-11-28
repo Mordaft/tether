@@ -472,3 +472,25 @@ func TestGuard_ReadOnlyAllowlistAndConsentQueue(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for path traversal even with session consent, got %+v", verdictEvil)
 	}
 }
+
+func TestGuard_ShellSpecificSyntaxRules(t *testing.T) {
+	g := NewGuard(bus.NewEventBus())
+
+	// Windows PowerShell 5.x (powershell.exe) does not support '&&' or '||'
+	vPS5And := g.EvaluateForShell("powershell.exe", ".", "cd internal && Get-ChildItem")
+	if vPS5And.Action != VerdictReject || vPS5And.Violation != ViolationSyntaxError {
+		t.Fatalf("expected SYNTAX_ERROR for '&&' on powershell.exe 5.x, got %+v", vPS5And)
+	}
+
+	// Using ';' in powershell.exe with read-only cmdlets is allowed immediately
+	vPS5Semi := g.EvaluateForShell("powershell.exe", ".", "cd internal; Get-ChildItem")
+	if vPS5Semi.Action != VerdictAllow || vPS5Semi.NextRelCWD != "internal" {
+		t.Fatalf("expected VerdictAllow with NextRelCWD='internal' for ';' on powershell.exe, got %+v", vPS5Semi)
+	}
+
+	// PowerShell 7+ (pwsh) DOES support '&&'
+	vPwshAnd := g.EvaluateForShell("pwsh", ".", "cd internal && Get-ChildItem")
+	if vPwshAnd.Action != VerdictAllow || vPwshAnd.NextRelCWD != "internal" {
+		t.Fatalf("expected VerdictAllow for '&&' on pwsh, got %+v", vPwshAnd)
+	}
+}

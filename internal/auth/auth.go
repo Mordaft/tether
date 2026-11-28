@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"tether/internal/bus"
+	"tether/internal/env"
 )
 
 // Type aliases for ergonomic access from the auth package.
@@ -69,14 +70,15 @@ type ConnectRequest struct {
 
 // ConnectResponse is the JSON payload returned upon human approval of POST /auth/connect.
 type ConnectResponse struct {
-	AccessToken   string    `json:"access_token"`
-	TokenType     string    `json:"token_type"`
-	AgentID       AgentID   `json:"agent_id"`
-	AgentName     string    `json:"agent_name"`
-	WorkspaceRoot string    `json:"workspace_root"`
-	IssuedAt      time.Time `json:"issued_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	TTLSeconds    int64     `json:"ttl_seconds"`
+	AccessToken   string          `json:"access_token"`
+	TokenType     string          `json:"token_type"`
+	AgentID       AgentID         `json:"agent_id"`
+	AgentName     string          `json:"agent_name"`
+	WorkspaceRoot string          `json:"workspace_root"`
+	IssuedAt      time.Time       `json:"issued_at"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+	TTLSeconds    int64           `json:"ttl_seconds"`
+	Environment   *env.SystemInfo `json:"environment,omitempty"`
 }
 
 // Option configures a Manager instance.
@@ -102,6 +104,15 @@ func WithSecret(secret []byte) Option {
 	}
 }
 
+// WithSystemInfo attaches the analyzed host execution environment so POST /auth/connect
+// informs connecting agents of the available CLI shells and versions immediately.
+func WithSystemInfo(info env.SystemInfo) Option {
+	return func(m *Manager) {
+		cp := info
+		m.sysInfo = &cp
+	}
+}
+
 // Manager handles multi-tenant agent handshakes, explicit TUI consent blocking,
 // ephemeral HMAC-signed tokens with TTL, and HTTP authentication middleware.
 type Manager struct {
@@ -109,6 +120,7 @@ type Manager struct {
 	ttl      time.Duration
 	eventBus *bus.EventBus
 	nowFunc  func() time.Time
+	sysInfo  *env.SystemInfo
 
 	mu       sync.RWMutex
 	sessions map[string]*AgentSession // keyed by TokenID (jti)
@@ -388,6 +400,7 @@ func (m *Manager) HandleConnect(w http.ResponseWriter, r *http.Request) {
 		IssuedAt:      session.IssuedAt,
 		ExpiresAt:     session.ExpiresAt,
 		TTLSeconds:    int64(m.ttl.Seconds()),
+		Environment:   m.sysInfo,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

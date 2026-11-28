@@ -14,11 +14,11 @@ tether/
 │   └── main.go               # Punto de entrada, flags CLI (--port, --ttl, --idle-timeout, --no-icons)
 ├── internal/
 │   ├── bus/                  # Event Bus interno (Pub/Sub con canales Go) y cola FIFO de consentimientos
-│   ├── env/                  # Detección de OS, arquitectura, shells instaladas y validación de rutas
-│   ├── auth/                 # Handshake POST /auth/connect, tokens HMAC-SHA256 con TTL y middleware HTTP
-│   ├── guard/                # Command Guard con parser AST (mvdan.cc/sh/v3/syntax) y seguimiento de CWD
+│   ├── env/                  # Análisis de OS/versión, arquitectura, versiones de CLIs instaladas y pistas de sintaxis
+│   ├── auth/                 # Handshake POST /auth/connect (+ metadatos de entorno), tokens HMAC-SHA256 con TTL y middleware HTTP
+│   ├── guard/                # Command Guard con parser AST (mvdan.cc/sh/v3/syntax), reglas por CLI y seguimiento de CWD
 │   ├── pty/                  # Pool PTY aislado por AgentID (go-pty) + Job Objects/PGID + RingBuffer + ANSI strip
-│   ├── mcp/                  # Servidor MCP HTTP/SSE (mark3labs/mcp-go) y handlers de Tools/Resources
+│   ├── mcp/                  # Servidor MCP HTTP/SSE (mark3labs/mcp-go) con enum dinámico y selección obligatoria de CLI
 │   └── tui/                  # TUI estilo Neovim/LazyVim (Tether Night, 60 FPS, virtualización, floats)
 │       ├── theme.go          # Paleta "Tether Night", glifos Nerd Font v3 + fallback --no-icons y Chroma
 │       ├── model.go          # Estado principal Bubbletea, máquina modal (Normal/Terminal) y loop 60 FPS
@@ -44,6 +44,19 @@ go build -o tether ./cmd/tether
 # Ejecutar en terminales sin Nerd Fonts (fallback ASCII: [AG], [DIR], [SH], [PS], [PERM]...)
 ./tether --no-icons
 ```
+
+---
+
+## Detección de Entorno y Selección Obligatoria de CLI en MCP
+
+Al arrancar, `tether` inspecciona de forma concurrente el entorno de ejecución del host:
+* Sistema operativo, versión exacta del SO y arquitectura (`OS`, `OSVersion`, `Arch`).
+* Intérpretes de comandos (CLIs/shells) realmente disponibles en el sistema (`pwsh`, `powershell.exe`, `cmd.exe`, `git-bash`, `bash`, `zsh`, `sh`), consultando su **versión exacta** y generando **reglas de sintaxis** específicas (por ejemplo, diferenciar Windows PowerShell 5.1 sin soporte de `&&` frente a PowerShell 7+ `pwsh`, `cmd.exe` o shells POSIX).
+
+Esta información se expone automáticamente en toda la interfaz:
+1. **TUI y modo `--headless`**: Resumen de arranque en el viewport principal y en el panel de entorno y agentes (`Space + w`).
+2. **Handshake `POST /auth/connect` y Recurso `tether://env/system`**: Incluyen `available_shells` y el detalle completo (`name`, `version`, `path`, `syntax_hint`).
+3. **Interfaz MCP (`initialize` y `tools/list`)**: Publica `instructions` de entorno y define el parámetro `shell` como **obligatorio (`required`) con `enum` restringido dinámicamente** a las opciones detectadas en `session_open` y `session_exec`, rechazando ejecuciones a ciegas o incompatibilidades de CLI entre sesión y comando.
 
 ---
 

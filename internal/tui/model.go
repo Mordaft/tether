@@ -118,10 +118,6 @@ func NewModel(
 	fuzzyTI.Width = 48
 
 	vp := NewVirtualViewport(100, 24)
-	vp.SetLines([]string{
-		"Tether Side-Car Terminal Bridge — Listo.",
-		"Esperando conexiones de agentes vía MCP (POST /auth/connect)...",
-	})
 
 	m := &Model{
 		listenAddr:  listenAddr,
@@ -147,6 +143,7 @@ func NewModel(
 		}
 	}
 
+	m.viewport.SetLines(m.startupWelcomeLines())
 	m.dirty.Store(true)
 	return m
 }
@@ -638,19 +635,34 @@ func (m *Model) activeTab() (bus.TerminalSession, bool) {
 	return m.tabs[m.activeTabIdx], true
 }
 
+func (m *Model) startupWelcomeLines() []string {
+	lines := []string{
+		fmt.Sprintf("Tether Side-Car Server (%s) — Sin sesiones PTY activas.", m.listenAddr),
+		"",
+	}
+	lines = append(lines, m.sysInfo.SummaryLines()...)
+	lines = append(lines,
+		"",
+		"Esperando conexiones de agentes vía MCP (POST /auth/connect)...",
+		"Contrato MCP: `session_open` y `session_exec` requieren indicar obligatoriamente `shell` entre las opciones detectadas.",
+	)
+	return lines
+}
+
 func (m *Model) syncActiveBufferLines() {
 	tab, ok := m.activeTab()
 	if !ok || m.ptyMgr == nil {
-		m.viewport.SetLines([]string{
-			fmt.Sprintf("Tether Side-Car Server (%s) — Sin sesiones PTY activas.", m.listenAddr),
-			"Los agentes conectados pueden abrir terminales mediante la tool MCP `session_open`.",
-		})
+		m.viewport.SetLines(m.startupWelcomeLines())
 		return
 	}
 	raw := m.ptyMgr.RawScreenForTUI(tab.AgentID, tab.ID)
 	if strings.TrimSpace(raw) == "" {
+		cliDesc := tab.Shell
+		if tab.ShellVersion != "" {
+			cliDesc = fmt.Sprintf("%s (%s)", tab.Shell, tab.ShellVersion)
+		}
 		m.viewport.SetLines([]string{
-			fmt.Sprintf("Sesión %s activa en %s (CWD: %s)", tab.Name, tab.WorkspaceRoot, tab.RelCWD),
+			fmt.Sprintf("Sesión %s activa [CLI: %s] en %s (CWD: %s)", tab.Name, cliDesc, tab.WorkspaceRoot, tab.RelCWD),
 		})
 		return
 	}

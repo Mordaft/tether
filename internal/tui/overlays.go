@@ -154,9 +154,28 @@ func (m *Model) renderConsentModal(totalWidth int) string {
 		body.WriteString(fmt.Sprintf("Motivo: %s\n", req.Reason))
 	} else {
 		cwdLabel := m.styles.MetadataItalic.Render(req.RelCWD)
+		lexer := "bash"
+		var shellLabel string
+		for _, t := range m.tabs {
+			if t.ID == req.SessionID {
+				if t.ShellVersion != "" {
+					shellLabel = fmt.Sprintf("%s (%s)", t.Shell, t.ShellVersion)
+				} else {
+					shellLabel = t.Shell
+				}
+				shLower := strings.ToLower(t.Shell)
+				if strings.Contains(shLower, "pwsh") || strings.Contains(shLower, "powershell") {
+					lexer = "powershell"
+				}
+				break
+			}
+		}
+		if shellLabel != "" {
+			body.WriteString(fmt.Sprintf("CLI:       %s\n", shellLabel))
+		}
 		body.WriteString(fmt.Sprintf("CWD Rel.:  %s (Sesión: %s)\n\n", cwdLabel, req.SessionID))
 		body.WriteString(lipgloss.NewStyle().Faint(true).Foreground(FgMuted).Render("Comando solicitado:") + "\n")
-		body.WriteString("  " + HighlightCommand(req.Command, "bash") + "\n\n")
+		body.WriteString("  " + HighlightCommand(req.Command, lexer) + "\n\n")
 		body.WriteString(m.styles.MetadataItalic.Render("Política: "+req.Reason) + "\n")
 	}
 
@@ -302,16 +321,24 @@ func (m *Model) renderInspectModal(totalWidth, totalHeight int) string {
 
 // 4. Workspaces & Agents Modal (Space + w)
 func (m *Model) renderWorkspacesModal(totalWidth int) string {
-	modalWidth := (totalWidth * 65) / 100
+	modalWidth := (totalWidth * 70) / 100
 	if modalWidth < 56 {
 		modalWidth = 56
 	}
+	if modalWidth > totalWidth-4 {
+		modalWidth = totalWidth - 4
+	}
 
 	boxStyle := m.styles.FloatWindow.Width(modalWidth)
-	title := m.styles.ModalTitle.Render(fmt.Sprintf("%s WORKSPACES & CONNECTED AGENTS", m.icons.Agent))
+	title := m.styles.ModalTitle.Render(fmt.Sprintf("%s EXECUTION ENVIRONMENT, WORKSPACES & AGENTS", m.icons.Agent))
 
 	var sb strings.Builder
 	sb.WriteString(title + "\n")
+	sb.WriteString(lipgloss.NewStyle().Foreground(BorderMuted).Render(strings.Repeat("─", modalWidth-6)) + "\n")
+
+	for _, line := range m.sysInfo.SummaryLines() {
+		sb.WriteString(lipgloss.NewStyle().Foreground(Secondary).Render(line) + "\n")
+	}
 	sb.WriteString(lipgloss.NewStyle().Foreground(BorderMuted).Render(strings.Repeat("─", modalWidth-6)) + "\n")
 
 	var sessions []*bus.AgentSession

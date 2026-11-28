@@ -69,9 +69,28 @@ var DefaultReadOnlyAllowlist = map[string]bool{
 	"true":     true,
 	"false":    true,
 	"cd":       true,
-	"basename": true,
-	"dirname":  true,
-	"realpath": true,
+	"basename":       true,
+	"dirname":        true,
+	"realpath":       true,
+	"get-childitem":  true,
+	"gci":            true,
+	"get-content":    true,
+	"gc":             true,
+	"get-location":   true,
+	"gl":             true,
+	"get-item":       true,
+	"gi":             true,
+	"select-string":  true,
+	"sls":            true,
+	"select-object":  true,
+	"where-object":   true,
+	"measure-object": true,
+	"test-path":      true,
+	"resolve-path":   true,
+	"write-output":   true,
+	"write-host":     true,
+	"get-command":    true,
+	"gcm":            true,
 }
 
 // SafeSubcommands defines read-only subcommands for multi-purpose CLI tools.
@@ -151,10 +170,15 @@ func NewGuard(eventBus *bus.EventBus) *Guard {
 // validates all arguments, literals, assignments, variable expansions, and redirections
 // starting from currentRelCWD (relative to workspace_root).
 func (g *Guard) Evaluate(currentRelCWD string, command string) GuardVerdict {
-	return g.evaluateDepth(currentRelCWD, command, 0)
+	return g.EvaluateForShell("", currentRelCWD, command)
 }
 
-func (g *Guard) evaluateDepth(currentRelCWD string, command string, recursionDepth int) GuardVerdict {
+// EvaluateForShell performs AST and CLI-specific syntax validation for the target shell.
+func (g *Guard) EvaluateForShell(shellName string, currentRelCWD string, command string) GuardVerdict {
+	return g.evaluateDepth(shellName, currentRelCWD, command, 0)
+}
+
+func (g *Guard) evaluateDepth(shellName string, currentRelCWD string, command string, recursionDepth int) GuardVerdict {
 	if recursionDepth > 4 {
 		return rejectVerdict(ViolationSyntaxError, "nested shell evaluation depth exceeded")
 	}
@@ -179,6 +203,7 @@ func (g *Guard) evaluateDepth(currentRelCWD string, command string, recursionDep
 
 	state := &walkState{
 		guard:        g,
+		shellName:    strings.ToLower(strings.TrimSpace(shellName)),
 		cwdSegs:      initialSegs,
 		commands:     make([]string, 0),
 		needsConsent: false,
@@ -231,7 +256,20 @@ func (g *Guard) Authorize(
 	currentRelCWD string,
 	command string,
 ) (GuardVerdict, error) {
-	verdict := g.Evaluate(currentRelCWD, command)
+	return g.AuthorizeForShell(ctx, session, sessionID, "", currentRelCWD, command)
+}
+
+// AuthorizeForShell evaluates the command with CLI-specific rules for shellName and queues
+// human consent if required.
+func (g *Guard) AuthorizeForShell(
+	ctx context.Context,
+	session *bus.AgentSession,
+	sessionID bus.SessionID,
+	shellName string,
+	currentRelCWD string,
+	command string,
+) (GuardVerdict, error) {
+	verdict := g.EvaluateForShell(shellName, currentRelCWD, command)
 	if verdict.Action == VerdictReject || verdict.Action == VerdictAllow {
 		return verdict, nil
 	}
@@ -293,6 +331,7 @@ func (g *Guard) Authorize(
 
 type walkState struct {
 	guard          *Guard
+	shellName      string
 	cwdSegs        []string
 	commands       []string
 	needsConsent   bool
@@ -345,6 +384,13 @@ func (s *walkState) walkCommand(cmd syntax.Command) *GuardVerdict {
 		return s.inspectCallExpr(c)
 
 	case *syntax.BinaryCmd:
+		if (c.Op == syntax.AndStmt || c.Op == syntax.OrStmt) && (s.shellName == "powershell.exe" || s.shellName == "powershell") {
+			v := rejectVerdict(
+				ViolationSyntaxError,
+				fmt.Sprintf("Windows PowerShell 5.x (%s) does not support %q statement chaining; use ';' in powershell.exe or select 'pwsh', 'cmd.exe', or 'git-bash'", s.shellName, c.Op.String()),
+			)
+			return &v
+		}
 		if c.Op == syntax.Pipe || c.Op == syntax.PipeAll {
 			// In POSIX shells, pipeline stages run in subshells so their `cd` does not persist.
 			saved := cloneSlice(s.cwdSegs)
@@ -573,7 +619,7 @@ func (s *walkState) inspectNestedExecution(baseCmd string, args []string) *Guard
 		s.addConsentReason("'eval' requires human operator approval")
 		joined := strings.Join(args, " ")
 		if strings.TrimSpace(joined) != "" {
-			subVerdict := s.guard.evaluateDepth(strings.Join(s.cwdSegs, "/"), joined, s.depth+1)
+			subVerdict := s.guard.evaluateDepth(s.shellName, strings.Join(s.cwdSegs, "/"), joined, s.depth+1)
 			if subVerdict.Action == VerdictReject {
 				return &subVerdict
 			}
@@ -588,7 +634,7 @@ func (s *walkState) inspectNestedExecution(baseCmd string, args []string) *Guard
 			a := args[i]
 			if a == "-c" || a == "/c" || a == "/C" || a == "-Command" || a == "-command" {
 				if i+1 < len(args) {
-					subVerdict := s.guard.evaluateDepth(strings.Join(s.cwdSegs, "/"), args[i+1], s.depth+1)
+					subVerdict := s.guard.evaluateDepth(baseCmd, strings.Join(s.cwdSegs, "/"), args[i+1], s.depth+1)
 					if subVerdict.Action == VerdictReject {
 						return &subVerdict
 					}

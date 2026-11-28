@@ -30,12 +30,14 @@ body:json {
 }
 
 tests {
-  test("Returns host OS, shells, and agent workspace_root", function() {
+  test("Returns host OS, shells with versions, available_shells, and agent workspace_root", function() {
     expect(res.getStatus()).to.equal(200);
     const contents = res.getBody().result.contents;
     expect(contents).to.be.an("array");
     const data = JSON.parse(contents[0].text);
     expect(data.agent_id).to.equal(bru.getEnvVar("agent_id"));
+    expect(data.available_shells).to.be.an("array");
     expect(data.shells).to.be.an("array");
+    expect(data.shells[0].version).to.be.a("string");
   });
 }

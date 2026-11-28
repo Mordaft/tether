@@ -35,8 +35,9 @@ body:json {
 }
 
 tests {
-  test("MCP Initialize returns serverInfo tether", function() {
+  test("MCP Initialize returns serverInfo tether and CLI instructions", function() {
     expect(res.getStatus()).to.equal(200);
     expect(res.getBody().result.serverInfo.name).to.equal("tether");
+    expect(res.getBody().result.instructions).to.be.a("string");
   });
 }
